@@ -199,8 +199,9 @@ and later reads are local.
 Caching
 -------
 
-Set ``cache_dir`` to persist Zarr metadata between runs. Byte-range reads
-of sharded embeddings are cached within the process. Each store uses a
+Set ``cache_dir`` to persist Zarr metadata between runs. Byte-range reads of
+sharded embeddings use an in-memory cache tied to the ``GeoTesseraZarr``
+instance. Reuse that instance for repeated region reads. Each store uses a
 separate cache subdirectory. Icechunk stores ignore ``cache_dir``::
 
     gt = GeoTesseraZarr(zarr_store_url("v2"), cache_dir="tessera-cache")
