@@ -646,6 +646,49 @@ def test_persistent_cache_keying(tmp_path: Path):
         zarr_store(zarr_store(str(tmp_path / "s1")), cache_dir=cache)
 
 
+def test_sharded_region_reuses_cached_byte_ranges(tmp_path, monkeypatch):
+    source = tmp_path / "source.zarr"
+    zone = _fake_zone(np.full((12, 12), np.float32(0.05)))
+    zone.to_zarr(
+        source,
+        group="utm53",
+        zarr_format=3,
+        consolidated=False,
+        encoding={
+            "embeddings": {"chunks": (1, 4, 2, 2), "shards": (1, 4, 6, 6)},
+            "scales": {"chunks": (1, 2, 2), "shards": (1, 6, 6)},
+        },
+    )
+    zarr.open_group(source, mode="a").attrs["geoemb:dimensions"] = 4
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Consolidated metadata")
+        zarr.consolidate_metadata(source)
+    to_lonlat = Transformer.from_crs(
+        zone.attrs["proj:code"], "EPSG:4326", always_xy=True
+    )
+    west, south = to_lonlat.transform(float(zone.x[1]), float(zone.y[10]))
+    east, north = to_lonlat.transform(float(zone.x[10]), float(zone.y[1]))
+    bbox = (west, south, east, north)
+
+    source_ranges = []
+    original_get = LocalStore.get
+
+    async def count_source_ranges(self, key, prototype, byte_range=None):
+        if self.root == source and byte_range is not None:
+            source_ranges.append((key, byte_range))
+        return await original_get(self, key, prototype, byte_range)
+
+    monkeypatch.setattr(LocalStore, "get", count_source_ranges)
+    store = GeoTesseraZarr(source, cache_dir=tmp_path / "cache")
+    first, _, _ = store.read_region(bbox, 2024)
+    assert source_ranges
+
+    source_ranges.clear()
+    second, _, _ = store.read_region(bbox, 2024)
+    assert source_ranges == []
+    np.testing.assert_array_equal(second, first)
+
+
 @pytest.mark.parametrize("version", ["v1", "v1.1", "v2"])
 def test_public_routes_share_cache(version):
     gateway = zarr_store_url(version)

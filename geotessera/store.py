@@ -49,11 +49,11 @@ import logging
 import math
 import os
 import time
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import timedelta
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from collections.abc import Iterator
 
 import numpy as np
 import rasterio.transform
@@ -62,7 +62,10 @@ import zarr
 from obstore.store import HTTPStore
 from pyproj import Transformer
 from rasterio.warp import Resampling, reproject
+from zarr.abc.store import ByteRequest
 from zarr.abc.store import Store as ZarrStore
+from zarr.core.buffer import Buffer, BufferPrototype
+from zarr.experimental.cache_store import CacheStore
 from zarr.storage import ObjectStore
 
 from .registry import canonical_store_location, dataset_for_location, zarr_store_url
@@ -176,6 +179,35 @@ def _proxy_location(location: str, proxy: str | None) -> str | None:
     return proxy + location[len(TESSERA_MIRROR_URL) :]
 
 
+class _RangeCacheStore(CacheStore):
+    """Cache the coalesced payload reads used by sharded arrays."""
+
+    def get_ranges(
+        self,
+        key: str,
+        byte_ranges: Sequence[ByteRequest | None],
+        *,
+        prototype: BufferPrototype,
+        max_concurrency: int | None = None,
+        max_gap_bytes: int | None = None,
+        max_coalesced_bytes: int | None = None,
+    ) -> AsyncIterator[Sequence[tuple[int, Buffer | None]]]:
+        # CacheStore inherits a forwarding get_ranges that skips its cached get.
+        # The base store coalescer makes the combined requests through self.get.
+        limits = {
+            "max_concurrency": max_concurrency,
+            "max_gap_bytes": max_gap_bytes,
+            "max_coalesced_bytes": max_coalesced_bytes,
+        }
+        return ZarrStore.get_ranges(
+            self,
+            key,
+            byte_ranges,
+            prototype=prototype,
+            **{name: value for name, value in limits.items() if value is not None},
+        )
+
+
 def zarr_store(
     location: str | os.PathLike[str] | ZarrStore,
     cache_dir: str | Path | None = None,
@@ -263,12 +295,11 @@ def zarr_store(
         store = LocalStore(location)
 
     if cache_dir is not None:
-        from zarr.experimental.cache_store import CacheStore
         from zarr.storage import LocalStore
 
         keyed = Path(cache_dir) / _store_cache_key(original_location)
         keyed.mkdir(parents=True, exist_ok=True)
-        store = CacheStore(
+        store = _RangeCacheStore(
             store, cache_store=LocalStore(keyed), max_size=cache_max_size
         )
     return store
