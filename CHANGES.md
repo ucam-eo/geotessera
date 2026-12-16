@@ -1,3 +1,11 @@
+## Unreleased
+
+- Points at longitude 180 or latitude 90 resolve to the last tile
+  (179.95 or 89.95) and the last registry block. They resolved to a
+  tile that does not exist, so `sample_embeddings_at_points` returned
+  NaN for them and `parse_bbox("180,10")` raised an error.
+  (#476 @M-Colley)
+
 ## v0.11.1 (20-11-2026)
 
 - Add a global `--proxy URL` option, the `GEOTESSERA_PROXY` environment
