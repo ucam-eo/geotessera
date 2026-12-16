@@ -11,6 +11,8 @@ from rasterio.transform import from_origin
 from geotessera.registry import (
     EMBEDDINGS_DIR_NAME,
     LANDMASKS_DIR_NAME,
+    block_from_world,
+    tile_from_world,
     tile_to_embedding_paths,
     tile_to_landmask_filename,
 )
@@ -203,3 +205,67 @@ def test_ensure_tiles_available_stops_on_unwritable_dir(
     assert "20 tiles are missing" in message
     assert "geotessera download" in message
     assert len(attempts) == 1
+
+
+@pytest.mark.parametrize(
+    ("lon", "lat", "tile", "block"),
+    [
+        (180.0, 10.0, (179.95, 10.05), (175, 10)),
+        (0.0, 90.0, (0.05, 89.95), (0, 85)),
+        (180.0, 90.0, (179.95, 89.95), (175, 85)),
+        (-180.0, -90.0, (-179.95, -89.95), (-180, -90)),
+        (179.97, 89.99, (179.95, 89.95), (175, 85)),
+    ],
+)
+def test_closing_edge_resolves_to_last_tile(lon, lat, tile, block):
+    """Longitude 180 and latitude 90 are inside the grid and map to existing tiles."""
+    assert tile_from_world(lon, lat) == tile
+    assert block_from_world(lon, lat) == block
+
+
+def test_parse_bbox_point_on_closing_edge():
+    from geotessera.inputs import parse_bbox
+
+    assert parse_bbox("180,10") == pytest.approx((179.9, 10.0, 180.0, 10.1))
+    assert parse_bbox("10,90") == pytest.approx((10.0, 89.9, 10.1, 90.0))
+
+
+def test_sampling_a_point_on_longitude_180(tmp_path: Path):
+    """A point on the antimeridian is sampled from the last tile, not returned as NaN."""
+    from test_registry_bbox import make_empty_landmasks, make_manifest
+
+    from geotessera.core import GeoTessera
+
+    base = tmp_path / "mirror"
+    make_tile(base, 179.95, 10.05, 2024, landmask=False)
+    (base / LANDMASKS_DIR_NAME).mkdir(parents=True, exist_ok=True)
+    # The projected grid of a tile reaches slightly past its nominal box, so
+    # that the pixel grid contains longitude 180.
+    with rasterio.open(
+        base / LANDMASKS_DIR_NAME / tile_to_landmask_filename(179.95, 10.05),
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(179.9, 10.1, 0.03, 0.03),
+    ) as dst:
+        dst.write(np.ones((4, 4), dtype="uint8"), 1)
+    registry_dir = tmp_path / "registry"
+    registry_dir.mkdir()
+    make_manifest(registry_dir / "manifest.parquet", [(2024, 179.95, 10.05, 100, 10)])
+    make_empty_landmasks(registry_dir / "landmasks.parquet")
+
+    gt = GeoTessera(
+        embeddings_dir=str(base),
+        registry_dir=str(registry_dir),
+        dataset_variant="cambridge",
+    )
+    values, metadata = gt.sample_embeddings_at_points(
+        [(180.0, 10.05)], year=2024, auto_download=False, include_metadata=True
+    )
+
+    assert np.isfinite(values[:, :2]).all()
+    assert (metadata[0]["tile_lon"], metadata[0]["tile_lat"]) == (179.95, 10.05)

@@ -434,8 +434,9 @@ def block_from_world(lon: float, lat: float) -> tuple[int, int]:
     if not (math.isfinite(lon) and math.isfinite(lat)):
         raise ValueError("Coordinates must be finite numbers")
 
-    block_lon = math.floor(lon / BLOCK_SIZE) * BLOCK_SIZE
-    block_lat = math.floor(lat / BLOCK_SIZE) * BLOCK_SIZE
+    # Longitude 180 and latitude 90 lie on the closing edge of the last block.
+    block_lon = min(math.floor(lon / BLOCK_SIZE) * BLOCK_SIZE, 180 - BLOCK_SIZE)
+    block_lat = min(math.floor(lat / BLOCK_SIZE) * BLOCK_SIZE, 90 - BLOCK_SIZE)
     return int(block_lon), int(block_lat)
 
 
@@ -479,7 +480,9 @@ def tile_from_world(lon: float, lat: float) -> tuple[float, float]:
     """Convert world coordinates to containing tile center coordinates.
 
     Tiles are 0.1×0.1 degree squares centered at 0.05-degree offsets
-    (e.g., -0.05, 0.05, 0.15, 0.25, etc.).
+    (e.g., -0.05, 0.05, 0.15, 0.25, etc.). A tile contains its lower and left
+    edge. Longitude 180 and latitude 90 are on the closing edge of the last tile
+    and resolve to the tile centered at 179.95 and 89.95.
 
     Args:
         lon: World longitude in decimal degrees
@@ -504,8 +507,9 @@ def tile_from_world(lon: float, lat: float) -> tuple[float, float]:
     if not (math.isfinite(lon) and math.isfinite(lat)):
         raise ValueError("Coordinates must be finite numbers")
 
-    tile_lon = np.floor(lon * 10) / 10 + 0.05
-    tile_lat = np.floor(lat * 10) / 10 + 0.05
+    # Longitude 180 and latitude 90 lie on the closing edge of the last tile.
+    tile_lon = min(np.floor(lon * 10), 1799) / 10 + 0.05
+    tile_lat = min(np.floor(lat * 10), 899) / 10 + 0.05
     return round(float(tile_lon), 2), round(float(tile_lat), 2)
 
 
