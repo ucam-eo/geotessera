@@ -565,3 +565,79 @@ def test_web_server_accepts_connections_on_a_free_port(tmp_path):
     with _bind_web_server(tmp_path, 0) as server:
         with socket.create_connection(("127.0.0.1", server.server_port), timeout=2):
             pass
+
+
+def _tile_with_registry(tmp_path, point, extra_points=()):
+    """Local tile and registry for *point*, and a GeoTessera instance over them."""
+    from test_registry_bbox import make_empty_landmasks, make_manifest
+
+    from geotessera.registry import (
+        EMBEDDINGS_DIR_NAME,
+        LANDMASKS_DIR_NAME,
+        tile_from_world,
+        tile_to_embedding_paths,
+        tile_to_landmask_filename,
+    )
+
+    tiles = [tile_from_world(*p) for p in (point, *extra_points)]
+    registry_dir = tmp_path / "registry"
+    registry_dir.mkdir()
+    make_manifest(
+        registry_dir / "manifest.parquet", [(2024, *t, 100, 10) for t in tiles]
+    )
+    make_empty_landmasks(registry_dir / "landmasks.parquet")
+    base = tmp_path / "mirror"
+    for lon, lat in tiles:
+        emb_rel, scales_rel = tile_to_embedding_paths(lon, lat, 2024)
+        emb = base / EMBEDDINGS_DIR_NAME / emb_rel
+        emb.parent.mkdir(parents=True, exist_ok=True)
+        np.save(emb, np.ones((4, 4, 2), dtype=np.int8))
+        np.save(base / EMBEDDINGS_DIR_NAME / scales_rel, np.ones(2, dtype=np.float32))
+        lm = base / LANDMASKS_DIR_NAME / tile_to_landmask_filename(lon, lat)
+        lm.parent.mkdir(parents=True, exist_ok=True)
+        # The pixel grid reaches slightly past the tile box, so it contains
+        # points on the tile edge.
+        with rasterio.open(
+            lm,
+            "w",
+            driver="GTiff",
+            height=4,
+            width=4,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:4326",
+            transform=from_origin(lon - 0.06, lat + 0.06, 0.03, 0.03),
+        ) as dst:
+            dst.write(np.ones((4, 4), dtype="uint8"), 1)
+    return GeoTessera(
+        embeddings_dir=str(base),
+        registry_dir=str(registry_dir),
+        dataset_variant="cambridge",
+    )
+
+
+@pytest.mark.parametrize(
+    "point", [(-127.9, 40.05), (7.1, 52.15), (-122.4, 37.75), (-127.9, 40.1)]
+)
+def test_point_on_tile_edge_is_grouped_with_its_tile(tmp_path, point):
+    """The registry query contains the tile of a point on a tile edge.
+
+    The registry widens the query by 0.05 degrees. For a point at -127.9 the
+    upper bound -127.9 + 0.05 is smaller in floating point than the tile
+    center -127.85, so the tile was missed.
+    """
+    from geotessera.registry import tile_from_world
+
+    gt = _tile_with_registry(tmp_path, point)
+
+    assert gt._group_points_by_tile([point], 2024) == {tile_from_world(*point): [0]}
+
+
+def test_sampling_a_point_on_a_tile_edge(tmp_path):
+    """A point on a tile edge is sampled from its tile and not returned as NaN."""
+    point = (-127.9, 40.05)
+    gt = _tile_with_registry(tmp_path, point)
+
+    values = gt.sample_embeddings_at_points([point], year=2024, auto_download=False)
+
+    assert np.isfinite(values[:, :2]).all()

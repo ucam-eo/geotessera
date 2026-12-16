@@ -991,9 +991,12 @@ class GeoTessera:
         if not points_by_tile:
             return {}
 
-        # Filter to only tiles that exist in the registry
-        lons = [lon for lon, _ in points]
-        lats = [lat for _, lat in points]
+        # Filter to only tiles that exist in the registry. The registry widens
+        # the bounds by half a tile, so the bounds of the tile centers always
+        # contain these tiles. The bounds of the points do not, when a point
+        # lies on the edge of its tile and rounding puts the center outside.
+        lons = [lon for lon, _ in points_by_tile]
+        lats = [lat for _, lat in points_by_tile]
         available_tiles = set(
             self.registry.load_blocks_for_region(
                 (min(lons), min(lats), max(lons), max(lats)), year
