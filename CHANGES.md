@@ -1,3 +1,10 @@
+## Unreleased
+
+- zarr: Look up the neighboring zone of longitude 180 correctly. A
+  point on longitude 180 was searched in zones 60 and 59 and never in
+  zone 1, so `GeoTesseraZarr.probe` reported it as outside of the store.
+  (#477 @M-Colley)
+
 ## v0.11.1 (20-11-2026)
 
 - Add a global `--proxy URL` option, the `GEOTESSERA_PROXY` environment
