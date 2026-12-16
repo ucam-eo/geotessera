@@ -548,7 +548,7 @@ def _resolve_zone(
 def _seam_neighbours(lon: float) -> list[int]:
     """Zones to try after the one containing *lon*.  Empty away from a seam."""
     z = _zone_for_lon(lon)
-    frac = (lon + 180.0) % 6.0
+    frac = lon + 180.0 - 6.0 * (z - 1)
     out: list[int] = []
     if frac <= SEAM_DEGREES:
         out.append(60 if z == 1 else z - 1)

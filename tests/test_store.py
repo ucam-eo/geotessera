@@ -97,6 +97,31 @@ def _seam_zone(epsg, west_of_seam, lat=52.0, px=10.0, h=140, w=110, shift_px=0):
     return _fake_zone(np.full((h, width), scale), epsg=epsg, px=px, ox=ox, oy=oy)
 
 
+def test_seam_neighbours_on_the_antimeridian():
+    """Longitude 180 lies in zone 60, so its neighbour is zone 1."""
+    assert_check("zone of longitude 180", _zone_for_lon(180.0) == 60)
+    assert_check("180 looks east to zone 1", _seam_neighbours(180.0) == [1])
+    assert_check("-180 looks west to zone 60", _seam_neighbours(-180.0) == [60])
+    assert_check("179.97 looks east to zone 1", _seam_neighbours(179.97) == [1])
+
+
+def test_probe_at_longitude_180_matches_minus_180():
+    """Only zone 1 holds data, so 180 and -180 are the same valid point."""
+    to_utm = Transformer.from_crs("EPSG:4326", "EPSG:32601", always_xy=True)
+    east, north = to_utm.transform(-180.0, 10.0)
+    ds = _fake_zone(
+        np.full((200, 200), np.float32(0.05)),
+        epsg=32601,
+        ox=round((east - 1000) / 10) * 10,
+        oy=round((north + 1000) / 10) * 10,
+    )
+    gt = _fake_store({1: ds})
+    # A zone without data raises KeyError, as in open_zone().
+    gt.open_zone = lambda zone: {1: ds}[zone]
+    states = [gt.probe(lon, 10.0, 2024)[1] for lon in (-180.0, 179.9999, 180.0)]
+    assert_check("longitude 180 is valid like -180", states == [VALID] * 3, states)
+
+
 def test_zone_routing_and_selection():
     assert_check("zone interior needs no neighbours", _seam_neighbours(3.0) == [])
     assert_check("just east of a seam looks west", _seam_neighbours(138.03) == [53])
