@@ -1,3 +1,11 @@
+## Unreleased
+
+- Points on the west or south edge of a tile, such as (-127.9, 40.05),
+  no longer return NaN from `sample_embeddings_at_points` when the tile
+  exists. The registry query used the bounds of the points, where
+  floating point rounding excluded the tile.
+  (#478 @M-Colley)
+
 ## v0.11.1 (20-11-2026)
 
 - Add a global `--proxy URL` option, the `GEOTESSERA_PROXY` environment
