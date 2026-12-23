@@ -147,7 +147,7 @@ non-zero; re-run the scan for that dataset.
 
    As of August 2026, the ``v2-2B-L~beta1`` dataset directory has tiles
    for 2017–2025 but **no manifest.parquet yet**, so
-   ``GeoTessera(dataset_version="v2")`` will fail until one is generated
+   ``GeoTessera(dataset_version="v2")``, which reads it, will fail until one is generated
    with ``s3scan`` and uploaded to
    ``npy/v2-2B-L~beta1/manifest.parquet`` as above.
 

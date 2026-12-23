@@ -86,7 +86,7 @@ Specify one region selector from :ref:`cli-regions`.
     to TIFF output.
 
 ``--depth INTEGER``
-    Read a published matryoshka prefix from Zarr. The default is the full
+    Read a published matryoshka prefix. The default is the full
     embedding. Band indices refer to the selected prefix. A store without
     the requested depth reports an error.
 
@@ -454,7 +454,7 @@ Dataset and storage options
     Select a variant within the version. If omitted, use the version's
     default variant. If that variant is not published in the requested
     format, use the first variant that is, with a warning: v1.1 NPY
-    tiles exist only for ``cambridge``. Variants are separate inference
+    tiles exist only for ``cambridge``, and v2 tiles only for the betas. Variants are separate inference
     runs; embeddings of different versions or variants cannot be
     interchanged.
 

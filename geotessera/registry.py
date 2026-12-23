@@ -98,6 +98,13 @@ DATASETS: tuple[Dataset, ...] = (
     ),
     Dataset("1.1", "cambridge", "Cambridge test run", npy="v1.1-cam", zarr="v1.1"),
     Dataset(
+        "2.0",
+        "dclimate",
+        "Global v2 run, 2019-2025",
+        icechunk="s3://tessera-embeddings/v2/dclimate.icechunk",
+        tile_registry="s3://tessera-embeddings/v2/dclimate.registry/master",
+    ),
+    Dataset(
         "2.0", "2B-L~beta1", "v2 beta", npy="v2-2B-L~beta1", zarr="v2-2B-L~beta1"
     ),
     Dataset(

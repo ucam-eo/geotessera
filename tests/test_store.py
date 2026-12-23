@@ -590,7 +590,7 @@ def test_zarr_store_adapters_and_errors(tmp_path: Path):
         and zarr_store_url("v1.1").endswith("/zarr/v1.1-dclimate")
         and zarr_store_url() == zarr_store_url("v1.1")
         and zarr_store_url("v1.1", "cambridge").endswith("/zarr/v1.1")
-        and zarr_store_url("v2").endswith("/zarr/v2-2B-L~beta1")
+        and zarr_store_url("v2").endswith("/v2/dclimate.icechunk")
         and zarr_store_url("v2-2B-L~beta1").endswith("/zarr/v2-2B-L~beta1"),
     )
 
@@ -612,7 +612,7 @@ def test_persistent_cache_keying(tmp_path: Path):
     assert_check(
         "canonical store urls key by their dataset path",
         _store_cache_key(zarr_store_url("v1")) == "v1"
-        and _store_cache_key(zarr_store_url("v2")) == "v2-2B-L_beta1"
+        and _store_cache_key(zarr_store_url("v2-2B-L~beta1")) == "v2-2B-L_beta1"
         and _store_cache_key(zarr_store_url("v1") + "/") == "v1",
     )
     assert_check(
@@ -646,7 +646,7 @@ def test_persistent_cache_keying(tmp_path: Path):
         zarr_store(zarr_store(str(tmp_path / "s1")), cache_dir=cache)
 
 
-@pytest.mark.parametrize("version", ["v1", "v1.1", "v2"])
+@pytest.mark.parametrize("version", ["v1", "v1.1", "v2-2B-L~beta1"])
 def test_public_routes_share_cache(version):
     gateway = zarr_store_url(version)
     direct = _s3_mirror_location(gateway)
