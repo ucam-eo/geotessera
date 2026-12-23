@@ -12,8 +12,8 @@ representations optimized for downstream geospatial analysis tasks.
    **Multiple Tessera versions are published.** The default is **1.1** /
    ``dclimate``, a complete global run streamed from Zarr. Its NPY
    tiles are not published; v1.1 NPY tiles come from the separate
-   ``cambridge`` run. **TESSERA v2** betas (``2B-L~beta1``, ``2B-L~beta2``)
-   are also published. The legacy 1.0 line is frozen. **Never mix
+   ``cambridge`` run. **TESSERA v2** is published as a global run,
+   ``dclimate``, and two betas (``2B-L~beta1``, ``2B-L~beta2``). The legacy 1.0 line is frozen. **Never mix
    embeddings from different versions or variants in the same downstream
    task**: the 128-channel feature spaces are independently learned and not
    interchangeable. Pick one ``(dataset_version, dataset_variant)`` pair per
@@ -307,20 +307,24 @@ with ``geotessera info``:
 +-------------+----------------------+----------------------+--------------------+----------------------------------------------------+-----------+
 | ``1.1``     | ``cambridge``        | ``v1.1-cam/``        | ``v1.1/``          | —                                                  | 2015–2025 |
 +-------------+----------------------+----------------------+--------------------+----------------------------------------------------+-----------+
-| ``2.0``     | ``2B-L~beta1``       | ``v2-2B-L~beta1/``   | ``v2-2B-L~beta1/`` | —                                                  | 2017–2025 |
+| ``2.0``     | ``dclimate``         | —                    | —                  | ``s3://tessera-embeddings/v2/dclimate.icechunk``   | 2019–2025 |
 |             | (default)            |                      |                    |                                                    |           |
++-------------+----------------------+----------------------+--------------------+----------------------------------------------------+-----------+
+| ``2.0``     | ``2B-L~beta1``       | ``v2-2B-L~beta1/``   | ``v2-2B-L~beta1/`` | —                                                  | 2017–2025 |
 +-------------+----------------------+----------------------+--------------------+----------------------------------------------------+-----------+
 | ``2.0``     | ``2B-L~beta2``       | ``v2-2B-L~beta2/``   | ``v2-2B-L~beta2/`` | —                                                  | 2017–2025 |
 +-------------+----------------------+----------------------+--------------------+----------------------------------------------------+-----------+
 
 ``1.0`` / ``vultr`` is frozen. ``1.1`` / ``dclimate`` is the complete
 global v1.1 run. ``1.1`` / ``cambridge`` holds the Cambridge test
-embeddings. The ``2.0`` variants are experimental betas.
+embeddings. ``2.0`` / ``dclimate`` is the global v2 run. The
+other ``2.0`` variants are experimental betas.
 
 The default version is ``v1.1``. Streamed reads use ``dclimate``. NPY tiles
 of v1.1 exist only for ``cambridge``, so ``GeoTessera`` and ``download
 --format npy`` fall back to it with a warning; select it explicitly with
-``--dataset-variant cambridge``.
+``--dataset-variant cambridge``. NPY tiles of v2 exist only for the betas and
+fall back to ``2B-L~beta1`` in the same way.
 
 .. note::
 
@@ -371,9 +375,10 @@ the ``npy/`` tree directory is derived from the (version, variant) pair
 (``v1``, ``v1.1-cam``, ``v2-2B-L~beta1``).
 
 ``--dataset-variant`` defaults to the version's default variant
-(``vultr`` for 1.0, ``dclimate`` for 1.1, ``2B-L~beta1`` for 2.0). If
+(``vultr`` for 1.0, ``dclimate`` for 1.1 and 2.0). If
 that variant is not published in the requested format, the first variant
-that is is used with a warning: v1.1 NPY tiles come from ``cambridge``.
+that is is used with a warning: v1.1 NPY tiles come from ``cambridge``
+and v2 tiles from ``2B-L~beta1``.
 List every dataset and its formats with ``geotessera info``.
 
 **Python API**::
@@ -459,6 +464,9 @@ The ``1.1`` / ``dclimate`` dataset is published twice over: as the Zarr store
 above, which streamed reads use, and as an Icechunk repository at
 ``s3://tessera-embeddings/v1.1/dclimate.icechunk``, which holds its tile
 registry under ``s3://tessera-embeddings/v1.1/dclimate.registry/``.
+``2.0`` / ``dclimate`` is published only as an Icechunk repository, at
+``s3://tessera-embeddings/v2/dclimate.icechunk``, with its tile registry
+under ``s3://tessera-embeddings/v2/dclimate.registry/``.
 
 Each ``manifest.parquet`` is scoped to one dataset — the npy/ directory
 name encodes the ``(version, variant)`` pair. The client downloads only the
@@ -501,7 +509,8 @@ only when the server copy has actually changed, and the server returns
 Embeddings are organized by:
 
 * **Year**: 2017–2025 for ``1.0/vultr``, ``1.1/dclimate`` and
-  ``2.0/2B-L~beta1``; 2015–2025 for ``1.1/cambridge``
+  ``2.0/2B-L~beta1``; 2015–2025 for ``1.1/cambridge``; 2019–2025 for
+  ``2.0/dclimate``
 * **Location**: Global 0.1-degree grid system (same grid across all versions)
 * **Format**: NumPy arrays with shape (height, width, 128) after dequantisation
 

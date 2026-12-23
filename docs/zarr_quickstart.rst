@@ -134,6 +134,9 @@ Select a published prefix with ``depth``::
     gt2 = GeoTesseraZarr(zarr_store_url("v2"))
     embeddings16 = gt2.sample_points(coords, year=2024, depth=16)
 
+The global v2 run, ``zarr_store_url("v2")``, offers depths 16,
+32, 64 and 128.
+
 The prefix equals the first dimensions of the full embedding. A store
 without the requested depth reports an error and lists available depths.
 Selecting fewer dimensions reduces the output size; transferred bytes
@@ -152,10 +155,14 @@ pass a local store path::
 ``gt.dataset`` names the published dataset being read, or is None for
 another store. ``geotessera info`` lists every dataset and its formats.
 
-A location ending in ``.icechunk`` opens an Icechunk repository. Each UTM
-zone's ``N`` and ``S`` groups read as one zone on the northern CRS, with
-negative northings south of the equator. Zone-years absent from a group's
-``years_complete`` read as ``nodata``.
+A location ending in ``.icechunk`` opens an Icechunk repository, such as the
+global v2 run::
+
+    gt2 = GeoTesseraZarr(zarr_store_url("v2"))   # 2019-2025
+
+Each UTM zone reads as one zone on the northern CRS, with negative northings
+south of the equator. Zone-years absent from a group's ``years_complete``
+read as ``nodata``.
 
 Variants are separate inference runs. Use one version and variant per
 analysis: their embeddings cannot be interchanged. See
@@ -203,12 +210,12 @@ Set ``cache_dir`` to persist Zarr metadata between runs. Byte-range reads
 of sharded embeddings are cached within the process. Each store uses a
 separate cache subdirectory. Icechunk stores ignore ``cache_dir``::
 
-    gt = GeoTesseraZarr(zarr_store_url("v2"), cache_dir="tessera-cache")
+    gt = GeoTesseraZarr(zarr_store_url("v1.1"), cache_dir="tessera-cache")
 
 Set ``cache_max_size`` to bound the cache in bytes::
 
     gt = GeoTesseraZarr(
-        zarr_store_url("v2"), cache_dir="tessera-cache", cache_max_size=2 * 1024**3
+        zarr_store_url("v1.1"), cache_dir="tessera-cache", cache_max_size=2 * 1024**3
     )
 
 Keep exported GeoTIFFs or completed web map directories for reuse between

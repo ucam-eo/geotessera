@@ -1,21 +1,26 @@
-"""Read the dClimate TESSERA v1.1 global store and its tile registry.
+"""Read the dClimate TESSERA global stores and their tile registries.
 
-The store is an Icechunk repository holding one Zarr group per UTM zone
-and hemisphere (``30N``, ``30S``), each on its own CRS, with arrays
-ordered ``(time, northing, easting, band)``. :class:`IcechunkStore`
-presents each zone as the ``utm{NN}`` layout the rest of GeoTessera
-reads: one grid in the northern CRS, southern northings negative, and
-embeddings ordered ``(time, band, y, x)``. Nothing is copied or
-resampled; reads are translated onto the source groups.
+Each store is an Icechunk repository. :class:`IcechunkStore` presents
+every zone as the ``utm{NN}`` layout the rest of GeoTessera reads: one
+grid in the northern CRS, southern northings negative, and embeddings
+ordered ``(time, band, y, x)``. Nothing is copied or resampled.
 
-Rows at or above the equator come from the ``N`` group and rows below it
-from ``S``, since each group extends past the equator to whole shards.
-Zone-years missing from a group's ``years_complete`` read as fill.
+The v2 store holds one group per zone in that layout, with its arrays in
+the subgroup ``utm{NN}/0``. The v1.1 store holds one group per zone and
+hemisphere (``30N``, ``30S``), each on its own CRS, with arrays ordered
+``(time, northing, easting, band)``. Rows at or above the equator come
+from the ``N`` group and rows below it from ``S``, since each group
+extends past the equator to whole shards.
 
-:class:`TileRegistry` reads the store's Parquet registry, one row per
+Zone-years missing from a group's ``years_complete`` read as fill. Years
+complete in no group are not listed.
+
+:class:`TileRegistry` reads a store's Parquet registry, one row per
 2048-pixel tile per zone and year, in place of the NPY manifests.
 
-See https://github.com/dClimate/tessera-embeddings/blob/main/docs/global-store.md.
+See https://github.com/dClimate/tessera-embeddings/blob/main/docs/global-store.md
+for v1.1 and
+https://github.com/dClimate/tessera-embeddings/blob/main/docs/store-v2.md for v2.
 """
 
 from __future__ import annotations
@@ -41,7 +46,10 @@ FALSE_NORTHING = 10_000_000.0
 ANONYMOUS_BUCKETS = {"tessera-embeddings": "us-west-2"}
 
 _SPATIAL = {"northing": "y", "easting": "x"}
-_COORDS = {"time", "time_bnds", "northing", "easting", "band", "month"}
+_COORDS = {"time", "time_bnds", "northing", "easting", "y", "x", "band", "month"}
+
+# Zone groups: ``30N``/``30S`` in v1.1, ``utm30`` in v2.
+_GROUP_RE = re.compile(r"\d\d[NS]|utm\d\d")
 
 
 def is_icechunk_location(location) -> bool:
@@ -100,16 +108,18 @@ def _years(array) -> list[int]:
 
 
 class _Part:
-    """One hemisphere group's placement on the merged zone grid."""
+    """One source group's placement on the merged zone grid."""
 
-    def __init__(self, group, row0, local0, rows, col0, cols, complete):
-        self.group = group
+    def __init__(self, name, group, row0, local0, rows, col0, cols, times, complete):
+        self.name = name
+        self.group = group  # holds the arrays
         self.row0 = row0  # merged row of the first kept source row
         self.local0 = local0  # first kept source row
         self.rows = rows
         self.col0 = col0
         self.cols = cols
-        self.complete = complete  # per time index: year is complete
+        self.times = times  # source time index per merged time index
+        self.complete = complete  # per merged time index: year is complete
 
     def rows_of(self, merged):
         inside = (merged >= self.row0) & (merged < self.row0 + self.rows)
@@ -143,12 +153,13 @@ def _compact(idx: np.ndarray):
 
 
 class ZoneArray:
-    """One array of a zone, merged across hemispheres.
+    """One array of a zone, merged across its source groups.
 
     Supports basic indexing, ``oindex`` and ``vindex`` like a Zarr array,
     in the output axis order: ``(time, band, y, x)`` for embeddings,
     the source order with ``y, x`` in place of ``northing, easting``
-    otherwise.
+    otherwise. *name* is the source array; *shape* may cut its bands to a
+    prefix.
     """
 
     def __init__(self, name, parts, shape, order, dims, dtype, fill_value):
@@ -193,7 +204,7 @@ class ZoneArray:
             for axis, inside, local in (
                 (self._y, y_in, y_src),
                 (self._x, x_in, x_src),
-                (self._t, t_in, idx[self._t]),
+                (self._t, t_in, part.times[idx[self._t]]),
             ):
                 where[axis] = where[axis][inside]
                 src[axis] = local[inside]
@@ -221,6 +232,7 @@ class ZoneArray:
                 continue
             src = list(idx)
             src[self._y], src[self._x] = y_src, x_src
+            src[self._t] = part.times[idx[self._t]]
             source_key = [None] * self.ndim
             for axis, s in enumerate(self._order):
                 source_key[s] = src[axis][mask]
@@ -303,23 +315,41 @@ class IcechunkStore:
         self.root = zarr.open_group(
             self.session.store, mode="r", use_consolidated=False
         )
-        self.groups = sorted(self.root.group_keys())
+        self.groups = sorted(
+            g for g in self.root.group_keys() if _GROUP_RE.fullmatch(g)
+        )
         self._zones: dict[int, tuple[xr.Dataset, dict[str, ZoneArray]]] = {}
-        first = next((g for g in self.groups if re.fullmatch(r"\d\d[NS]", g)), None)
-        self.years = _years(self.root[first]["time"]) if first else []
+        self._complete = {
+            name: self.root[name].attrs.get("years_complete") for name in self.groups
+        }
+        self._axis = _years(self._arrays(self.groups[0])["time"]) if self.groups else []
+        self.years = [
+            y
+            for y in self._axis
+            if any(c is None or y in c for c in self._complete.values())
+        ]
+        bands = int(self.root.attrs.get("geoemb:dimensions", 128))
+        prefixes = self.root.attrs.get("embedding_prefixes", [])
+        # Array name by embedding depth; prefixes are views of the full array.
+        self.depths: dict[int, str] = {
+            int(d): f"embeddings_d{d}" for d in prefixes if d < bands
+        } | {bands: "embeddings"}
 
     def __repr__(self) -> str:
         return f"IcechunkStore({self.url!r})"
 
+    def _arrays(self, name: str):
+        """The group holding zone group *name*'s arrays."""
+        return self.root[f"{name}/0" if name.startswith("utm") else name]
+
     def zones(self) -> list[int]:
-        """UTM zones with at least one hemisphere group."""
-        return sorted({int(g[:2]) for g in self.groups if re.fullmatch(r"\d\d[NS]", g)})
+        """UTM zones with at least one group."""
+        return sorted({int(g.strip("utmNS")) for g in self.groups})
 
     def incomplete_years(self) -> dict[str, list[int]]:
         """Years each group holds but does not list in ``years_complete``."""
         out = {}
-        for name in self.groups:
-            complete = self.root[name].attrs.get("years_complete")
+        for name, complete in self._complete.items():
             if complete is not None:
                 missing = [y for y in self.years if y not in complete]
                 if missing:
@@ -330,7 +360,7 @@ class IcechunkStore:
         """Zone *zone* as a lazy Dataset on the ``utm{NN}`` layout.
 
         Raises:
-            KeyError: If the repository holds neither hemisphere of *zone*.
+            KeyError: If the repository does not hold *zone*.
         """
         return self._zone(zone)[0]
 
@@ -344,10 +374,15 @@ class IcechunkStore:
         return self._zones[zone]
 
     def _build(self, zone: int):
+        # A ``utm`` group covers both hemispheres, so it has no half to trim.
         present = [
-            (h, self.root[f"{zone:02d}{h}"])
-            for h in "NS"
-            if f"{zone:02d}{h}" in self.groups
+            (h, name)
+            for h, name in (
+                ("", f"utm{zone:02d}"),
+                ("N", f"{zone:02d}N"),
+                ("S", f"{zone:02d}S"),
+            )
+            if name in self.groups
         ]
         if not present:
             raise KeyError(f"utm{zone:02d}")
@@ -357,7 +392,8 @@ class IcechunkStore:
         # keeps rows centred above the equator and south those below.
         spans = []
         px = None
-        for h, group in present:
+        for h, name in present:
+            group = self.root[name]
             west, top, rows, cols = _transform(group)
             step = float(group.attrs["spatial:transform"][0])
             if px is not None and step != px:
@@ -365,39 +401,46 @@ class IcechunkStore:
             px = step
             if h == "S":
                 top -= FALSE_NORTHING
-            centres = top - (np.arange(rows) + 0.5) * px
-            kept = np.flatnonzero(centres > 0 if h == "N" else centres < 0)
-            if not len(kept):
-                continue
-            local0 = int(kept[0])
-            spans.append((h, group, top - local0 * px, local0, len(kept), west, cols))
+            if h:
+                centres = top - (np.arange(rows) + 0.5) * px
+                kept = np.flatnonzero(centres > 0 if h == "N" else centres < 0)
+                if not len(kept):
+                    continue
+                local0, rows = int(kept[0]), len(kept)
+            else:
+                local0 = 0
+            spans.append((name, top - local0 * px, local0, rows, west, cols))
         if not spans:
             raise KeyError(f"utm{zone:02d}")
 
-        top = max(s[2] for s in spans)
-        west = min(s[5] for s in spans)
+        top = max(s[1] for s in spans)
+        west = min(s[4] for s in spans)
         parts = []
         height = width = 0
-        for h, group, edge, local0, rows, x0, cols in spans:
+        times = np.array([self._axis.index(y) for y in self.years], dtype=np.intp)
+        for name, edge, local0, rows, x0, cols in spans:
             row0, col0 = (top - edge) / px, (x0 - west) / px
             if abs(row0 - round(row0)) > 1e-6 or abs(col0 - round(col0)) > 1e-6:
                 raise ValueError(f"utm{zone:02d}: hemisphere grids are out of phase")
             row0, col0 = round(row0), round(col0)
+            group = self._arrays(name)
             years = _years(group["time"])
-            if years != self.years:
-                raise ValueError(
-                    f"{group.path}: years {years} differ from {self.years}"
-                )
-            complete = group.attrs.get("years_complete", years)
+            if years != self._axis:
+                raise ValueError(f"{name}: years {years} differ from {self._axis}")
+            complete = self._complete[name]
+            if complete is None:
+                complete = years
             parts.append(
                 _Part(
+                    name,
                     group,
                     row0,
                     local0,
                     rows,
                     col0,
                     cols,
-                    np.array([y in complete for y in years]),
+                    times,
+                    np.array([y in complete for y in self.years], dtype=bool),
                 )
             )
             height = max(height, row0 + rows)
@@ -405,30 +448,48 @@ class IcechunkStore:
 
         from xarray.core import indexing
 
-        reference = present[0][1]
+        reference = self._arrays(present[0][1])
         arrays: dict[str, ZoneArray] = {}
         variables = {}
         for name in sorted(reference.array_keys()):
             if name in _COORDS:
                 continue
             source = reference[name]
-            source_dims = list(source.metadata.dimension_names or ())
-            if "northing" not in source_dims or "easting" not in source_dims:
+            source_dims = [
+                _SPATIAL.get(d, d) for d in source.metadata.dimension_names or ()
+            ]
+            if "y" not in source_dims or "x" not in source_dims:
                 continue
-            dims = [_SPATIAL.get(d, d) for d in source_dims]
+            dims = source_dims
             if name == "embeddings" and "band" in dims:
                 dims = ["time", "band", "y", "x"]
-            order = [[_SPATIAL.get(d, d) for d in source_dims].index(d) for d in dims]
-            sizes = {"y": height, "x": width}
-            shape = [sizes.get(d, source.shape[s]) for d, s in zip(dims, order)]
-            array = ZoneArray(
-                name, parts, shape, order, dims, source.dtype, source.fill_value
-            )
-            arrays[name] = array
+            order = [source_dims.index(d) for d in dims]
             attrs = {k: v for k, v in source.attrs.items() if k != "_ARRAY_DIMENSIONS"}
-            variables[name] = xr.Variable(
-                dims, indexing.LazilyIndexedArray(_BackendArray(array)), attrs
-            )
+            sizes = {"time": len(self.years), "y": height, "x": width}
+            views = [(name, dims, sizes)]
+            if name == "embeddings":
+                views += [
+                    (view, ["time", f"band_d{d}", "y", "x"], sizes | {f"band_d{d}": d})
+                    for d, view in self.depths.items()
+                    if view != name
+                ]
+            for view, view_dims, view_sizes in views:
+                shape = [
+                    view_sizes.get(d, source.shape[s]) for d, s in zip(view_dims, order)
+                ]
+                array = ZoneArray(
+                    name,
+                    parts,
+                    shape,
+                    order,
+                    view_dims,
+                    source.dtype,
+                    source.fill_value,
+                )
+                arrays[view] = array
+                variables[view] = xr.Variable(
+                    view_dims, indexing.LazilyIndexedArray(_BackendArray(array)), attrs
+                )
 
         coords = {
             "time": ("time", np.asarray(self.years, dtype=np.int64)),
@@ -450,9 +511,9 @@ class IcechunkStore:
             "geoemb:dimensions": root_attrs.get("geoemb:dimensions", 128),
             # NaN scales mark unembedded pixels, not water.
             "geotessera:mask_source": "source_nodata",
-            "geotessera:source_groups": [p.group.basename for p in parts],
+            "geotessera:source_groups": [p.name for p in parts],
             "geotessera:years_incomplete": {
-                p.group.basename: [y for y, c in zip(self.years, p.complete) if not c]
+                p.name: [y for y, c in zip(self.years, p.complete) if not c]
                 for p in parts
                 if not p.complete.all()
             },
@@ -461,7 +522,7 @@ class IcechunkStore:
         log.debug(
             "icechunk: utm%02d from %s, %d x %d",
             zone,
-            [p.group.basename for p in parts],
+            [p.name for p in parts],
             height,
             width,
         )
@@ -470,7 +531,7 @@ class IcechunkStore:
 
 # -- Tile registry ------------------------------------------------------------
 
-_PART_RE = re.compile(r"zone=(\d\d)([NS])/year=(\d{4})/[^/]+\.parquet$")
+_PART_RE = re.compile(r"zone=(?:utm)?(\d\d)([NS]?)/year=(\d{4})/[^/]+\.parquet$")
 
 
 def _zones_for_lons(west: float, east: float) -> list[int]:
@@ -483,17 +544,18 @@ def _zones_for_lons(west: float, east: float) -> list[int]:
 
 
 class TileRegistry:
-    """The Parquet registry beside a dClimate Icechunk store.
+    """The Parquet tile registry beside a dClimate Icechunk store.
 
     One row per 2048-pixel tile per zone and year, with its WGS84 bounds,
     whether it was embedded and how many pixels the depth rule refused.
-    Parts are named by run; a refilled zone-year keeps both, and
-    :meth:`tiles` keeps the latest ``assembled_at`` per tile.
+    In the v1.1 ``parts/``, a refilled zone-year has one part per run, and
+    :meth:`tiles` keeps the latest ``assembled_at`` per tile. The v2
+    ``master/`` has one part per zone-year.
 
     Args:
-        url: ``s3://`` URL of the ``parts/`` prefix.
-        cache_dir: Keep downloaded parts here. Parts are immutable, so a
-            cached part is never refetched. The default is the
+        url: ``s3://`` URL of the ``parts/`` or ``master/`` prefix.
+        cache_dir: Keep downloaded parts here. A cached part is refetched
+            only when the registry replaces it. The default is the
             GeoTessera cache directory.
     """
 
@@ -506,6 +568,7 @@ class TileRegistry:
         self._bucket, self._prefix = parsed.netloc, parsed.path.strip("/")
         self._cache = Path(cache_dir) / "tile-registry" / self._bucket / self._prefix
         self._parts: list[tuple[str, str, int, str]] | None = None
+        self._etags: dict[str, str] = {}
 
     def _store(self):
         from obstore.store import S3Store
@@ -520,7 +583,10 @@ class TileRegistry:
         )
 
     def parts(self) -> list[tuple[str, str, int, str]]:
-        """``(zone, hemisphere, year, path)`` for every registry part."""
+        """``(zone, hemisphere, year, path)`` for every registry part.
+
+        *hemisphere* is empty where a part covers the whole zone.
+        """
         if self._parts is None:
             import obstore
 
@@ -529,6 +595,7 @@ class TileRegistry:
                 for meta in batch:
                     m = _PART_RE.search(meta["path"])
                     if m:
+                        self._etags[meta["path"]] = meta["e_tag"] or ""
                         found.append(
                             (m.group(1), m.group(2), int(m.group(3)), meta["path"])
                         )
@@ -539,19 +606,38 @@ class TileRegistry:
         """Years with at least one registry part."""
         return sorted({year for _, _, year, _ in self.parts()})
 
+    def _cached(self, path: str, etag: str | None) -> Path:
+        """Cache file for *path*, named by ETag where parts are replaced.
+
+        Parts named by run are immutable; ``part-0.parquet`` is rewritten
+        in place.
+        """
+        local = self._cache / path
+        if local.name != "part-0.parquet":
+            return local
+        tag = re.sub(r"[^\w-]", "", etag or "")
+        return local.with_name(f"part-0.{tag}.parquet")
+
     def _read(self, path: str):
         import pandas as pd
 
-        local = self._cache / path
+        local = self._cached(path, self._etags.get(path))
         if not local.exists():
             import obstore
 
             from .remote import atomic_output
 
-            data = obstore.get(self._store(), path).bytes()
+            response = obstore.get(self._store(), path)
+            # The part may have been replaced since it was listed.
+            local = self._cached(path, response.meta["e_tag"])
+            data = response.bytes()
             local.parent.mkdir(parents=True, exist_ok=True)
             with atomic_output(local, suffix=".parquet") as temporary:
                 Path(temporary).write_bytes(bytes(data))
+            if local != self._cache / path:
+                for old in local.parent.glob("part-0.*.parquet"):
+                    if old != local:
+                        old.unlink(missing_ok=True)
         return pd.read_parquet(local)
 
     def tiles(
@@ -565,15 +651,15 @@ class TileRegistry:
         Args:
             bbox: WGS84 ``(west, south, east, north)``. Use ``west > east``
                 for a region crossing the antimeridian. The default is the
-                whole registry, about 140 MB.
+                whole registry, over 100 MB.
             year: Select one year. The default is every year.
             progress_callback: Call ``callback(done, total, status)``
                 after each part is read.
 
         Returns:
             A DataFrame with the registry columns plus ``zone``
-            (``"30N"``) and ``year``. A row crossing the antimeridian has
-            ``bbox_west > bbox_east``.
+            (``"30N"``, or ``"utm30"`` in v2) and ``year``. A row crossing
+            the antimeridian has ``bbox_west > bbox_east``.
         """
         import pandas as pd
 
@@ -587,18 +673,18 @@ class TileRegistry:
             hemispheres = {
                 h for h, keep in (("N", north >= 0), ("S", south < 1)) if keep
             }
+            hemispheres.add("")
             selected = [p for p in selected if p[0] in zones and p[1] in hemispheres]
 
         frames = []
         for i, (zone, hemisphere, part_year, path) in enumerate(selected):
+            name = zone + hemisphere if hemisphere else f"utm{zone}"
             frame = self._read(path)
-            frame["zone"] = zone + hemisphere
+            frame["zone"] = name
             frame["year"] = part_year
             frames.append(frame)
             if progress_callback:
-                progress_callback(
-                    i + 1, len(selected), f"Reading {zone}{hemisphere} {part_year}"
-                )
+                progress_callback(i + 1, len(selected), f"Reading {name} {part_year}")
         if not frames:
             return pd.DataFrame(columns=["zone", "year", "tile"])
         df = pd.concat(frames, ignore_index=True)

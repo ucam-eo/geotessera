@@ -23,7 +23,8 @@ Requires Python 3.12 or later: `pip install geotessera`.
   change detection and mosaics must all read one dataset; embeddings
   from different versions live in unrelated spaces and cannot be
   compared. v1.1 has two separate runs, `dclimate` (the default) and
-  `cambridge`, whose embeddings cannot be interchanged. Check
+  `cambridge`, whose embeddings cannot be interchanged. v2 has a global
+  run, `dclimate` (the default, 2019-2025), and two betas. Check
   `gt.dataset.name` when combining data from several sources.
 - Never reproject embeddings before analysis. Embeddings return on their
   native UTM grid; classify or cluster on that grid, and reproject only
@@ -87,7 +88,7 @@ ending in `.icechunk`), presenting each zone as one `utmNN` group.
 `gt.dataset` is None for a store that is not a published dataset.
 
 v2 stores publish matryoshka prefixes of each embedding. Passing
-`depth=16` (or `depth=4`) to `sample_points`, `read_region`,
+`depth=16` to `sample_points`, `read_region`,
 `read_patch`, or `iter_region` reads only the first N dimensions for
 proportionally fewer bytes. `gt.depths` lists what a store offers.
 
@@ -117,7 +118,7 @@ default store included — store metadata persists across runs, chunk data
 for the session. Icechunk repositories ignore it:
 
 ```python
-gt = GeoTesseraZarr(zarr_store_url("v2"), cache_dir="tessera-cache")
+gt = GeoTesseraZarr(zarr_store_url("v1.1"), cache_dir="tessera-cache")
 ```
 
 The cache is keyed per store under `cache_dir`; never share one

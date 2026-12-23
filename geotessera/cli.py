@@ -516,7 +516,7 @@ def _tile_registry_coverage(
         output.parent.mkdir(parents=True, exist_ok=True)
     registry = TileRegistry(registry_url, cache_dir=cache_dir)
     if region_bbox is None:
-        rprint("[yellow]Reading the whole tile registry (about 140 MB)[/yellow]")
+        rprint("[yellow]Reading the whole tile registry (over 100 MB)[/yellow]")
     with create_progress(
         TextColumn("[progress.description]{task.description}"),
         BarColumn(),

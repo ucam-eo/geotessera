@@ -92,9 +92,9 @@ versions fall back to ``vultr``:
   > for fmt in (None, 'npy', 'stream'):
   >     print(fmt, *(default_variant(v, fmt) for v in ('1.0', '1.1', '2.0', '9.9')))
   > "
-  None vultr dclimate 2B-L~beta1 vultr
+  None vultr dclimate dclimate vultr
   npy vultr cambridge 2B-L~beta1 vultr
-  stream vultr dclimate 2B-L~beta1 vultr
+  stream vultr dclimate dclimate vultr
 
 Test: Dataset Paths Encode (version, variant)
 ---------------------------------------------

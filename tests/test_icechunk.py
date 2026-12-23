@@ -191,15 +191,36 @@ def test_dataset_resolution():
     assert url.endswith("/v1.1/dclimate.icechunk") and registry.endswith("/parts")
     assert icechunk_dataset("v1.1", "cambridge") is None
     assert icechunk_dataset("v1") is None
+    assert icechunk_dataset("v2", "2B-L~beta1") is None
+    url, registry = icechunk_dataset("v2")
+    assert url.endswith("/v2/dclimate.icechunk") and registry.endswith("/master")
     with pytest.raises(ValueError, match="not published as NPY"):
         dataset_path("1.1", "dclimate")
+
+
+def test_dclimate_runs_are_kept_apart(tmp_path: Path):
+    """v1.1 and v2 share the variant name, so every key needs the version."""
+    from geotessera import registry
+    from geotessera.store import _store_cache_key
+
+    runs = [registry.find_dataset(v, "dclimate") for v in ("1.1", "2.0")]
+    urls = [registry.zarr_store_url(ds.version, ds.variant) for ds in runs]
+    assert len({_store_cache_key(url) for url in urls}) == 2
+    assert [registry.dataset_for_location(url) for url in urls] == runs
+    caches = {TileRegistry(ds.tile_registry, cache_dir=tmp_path)._cache for ds in runs}
+    assert len(caches) == 2
+    registry.write_tessera_metadata(tmp_path, "1.1", "dclimate")
+    with pytest.raises(ValueError, match="cannot be interchanged"):
+        registry.check_dataset_dir(tmp_path, "2.0", "dclimate")
 
 
 def test_format_default_stays_within_version():
     from geotessera.registry import default_variant, variant_note
 
-    assert default_variant("2.0", "icechunk") == "2B-L~beta1"
-    assert variant_note("2.0", "icechunk") is None
+    assert default_variant("2.0", "stream") == "dclimate"
+    assert variant_note("2.0", "stream") is None
+    assert default_variant("2.0", "npy") == "2B-L~beta1"
+    assert "'2B-L~beta1'" in variant_note("2.0", "npy")
     assert default_variant("9.9", "npy") == "vultr"
 
 
@@ -349,3 +370,111 @@ def test_webmap_reuse_keys_on_resolved_store(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(registry, "zarr_store_url", lambda *a: "s3://other/store")
     assert workflows.cached_stream_rgb(output, **region)[1] is False
     assert rendered == [None, None]
+
+
+@pytest.fixture(scope="module")
+def v2_store_path(tmp_path_factory):
+    """One ``utm31`` group spanning the equator, arrays in subgroup ``0``."""
+    path = tmp_path_factory.mktemp("ice2") / "v2.icechunk"
+    repo = icechunk.Repository.create(icechunk.local_filesystem_storage(str(path)))
+    session = repo.writable_session("main")
+    root = zarr.group(session.store)
+    root.attrs.update({"geoemb:dimensions": BANDS, "embedding_prefixes": [2, BANDS]})
+    years, h, w = [2023, 2024, 2025], 8, 6
+    zone = root.create_group("utm31")
+    zone.attrs.update(
+        {
+            "proj:code": "EPSG:32631",
+            "spatial:transform": [PX, 0.0, WEST, 0.0, -PX, 40.0],
+            "spatial:shape": [h, w],
+            "years_complete": [2024, 2025],
+        }
+    )
+    g = zone.create_group("0")
+    time = g.create_array("time", shape=(3,), dtype="int64", dimension_names=("time",))
+    time[:] = np.array([f"{y}-01-01" for y in years], "datetime64[ns]").astype("int64")
+    time.attrs["units"] = "nanoseconds since 1970-01-01"
+    emb = g.create_array(
+        "embeddings",
+        shape=(3, BANDS, h, w),
+        chunks=(1, 2, 4, 4),
+        dtype="int8",
+        dimension_names=("time", "band", "y", "x"),
+    )
+    t, b, r, c = np.indices(emb.shape)
+    emb[:] = (30 * t + 5 * r + c + b).astype("int8")
+    scales = g.create_array(
+        "scales",
+        shape=(3, h, w),
+        chunks=(1, 4, 4),
+        dtype="float32",
+        fill_value=np.nan,
+        dimension_names=("time", "y", "x"),
+    )
+    scales[:] = 1.0
+    session.commit("fixture")
+    return str(path)
+
+
+def test_v2_layout(v2_store_path):
+    store = IcechunkStore(v2_store_path)
+    # 2023 is on the time axis but complete in no zone.
+    assert store.years == [2024, 2025] and store.zones() == [31]
+    assert store.incomplete_years() == {}
+
+    ds = store.open_zone(31)
+    assert ds.sizes == {"time": 2, "band": BANDS, "band_d2": 2, "y": 8, "x": 6}
+    assert ds["y"].values.tolist() == [35.0 - PX * i for i in range(8)]
+    # Merged time 0 is 2024, source index 1.
+    emb = store.zone_arrays(31)["embeddings"]
+    assert emb[0, 3, 5, 4] == 30 + 25 + 4 + 3
+    assert emb.vindex[0, 3, 5, 4] == 30 + 25 + 4 + 3
+
+    gt = GeoTesseraZarr(v2_store_path)
+    assert gt.years == [2024, 2025]
+    assert gt.depths == {2: "embeddings_d2", BANDS: "embeddings"}
+    vec, status = gt.open_zone(zone=31).tessera.probe(WEST + 45.0, -15.0, 2025)
+    assert status == VALID and vec.tolist() == [60 + 25 + 4 + b for b in range(BANDS)]
+    points = [(3.0, 0.0001), (3.0002, -0.0002)]
+    full = gt.sample_points(points, 2025, cross_zone=False)
+    prefix = gt.sample_points(points, 2025, cross_zone=False, depth=2)
+    assert np.isfinite(full).all() and np.array_equal(prefix, full[:, :2])
+    with pytest.raises(ValueError, match="2023 is unavailable"):
+        gt.sample_points(points, 2023)
+
+
+def test_v2_registry_refetches_replaced_parts(tmp_path: Path, monkeypatch):
+    import obstore
+    from obstore.store import MemoryStore
+
+    memory = MemoryStore()
+    path = "zone=utm31/year=2024/part-0.parquet"
+
+    def publish(embedded):
+        frame = pd.DataFrame(
+            {
+                "tile": ["t1"],
+                "assembled_at": ["2026-12-01"],
+                "embedded": [embedded],
+                "bbox_west": [1.0],
+                "bbox_south": [-0.1],
+                "bbox_east": [1.2],
+                "bbox_north": [0.1],
+            }
+        )
+        obstore.put(memory, path, frame.to_parquet())
+
+    def read():
+        registry = TileRegistry("s3://example/master", cache_dir=tmp_path)
+        monkeypatch.setattr(registry, "_store", lambda: memory)
+        return registry.tiles(bbox=(1.0, -0.05, 1.1, 0.05), year=2024)
+
+    publish(False)
+    first = read()
+    assert first["zone"].tolist() == ["utm31"] and not first["embedded"].any()
+    publish(True)
+    assert read()["embedded"].tolist() == [True]
+    assert len(list(tmp_path.rglob("*.parquet"))) == 1
+    # An unchanged part is served from the cache.
+    monkeypatch.setattr(obstore, "get", lambda *a: pytest.fail("refetched"))
+    assert read()["embedded"].tolist() == [True]

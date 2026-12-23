@@ -3,8 +3,8 @@ GeoTesseraZarr — read embeddings from a Tessera zarr store.
 
 The store is UTM-native: embeddings live under one ``utm{NN}`` group per UTM
 zone, on the grid they were produced on.  An Icechunk repository
-(``*.icechunk``), such as the dClimate v1.1 repository, is read through
-:class:`geotessera.icechunk.IcechunkStore`, which presents its hemisphere
+(``*.icechunk``), such as the dClimate v1.1 and v2 repositories, is read
+through :class:`geotessera.icechunk.IcechunkStore`, which presents its
 groups in the same layout.  Nothing here reprojects pixels, and
 the two layers each speak one coordinate system:
 
@@ -1046,7 +1046,11 @@ class GeoTesseraZarr:
         self.depths: dict[int, str] = {
             int(d["dimensions"]): str(d["array"])
             for d in root_attrs.get("geoemb:depths", [])
-        } or {self.n_bands: "embeddings"}
+        } or (
+            dict(self._icechunk.depths)
+            if self._icechunk
+            else {self.n_bands: "embeddings"}
+        )
         # Derive years from the first zone's time coordinate array
         self.years: list[int] = list(self._icechunk.years) if self._icechunk else []
         for member_name in [] if self._icechunk else sorted(root.keys()):

@@ -163,17 +163,18 @@ gt = GeoTesseraZarr(zarr_store_url("v2"))
 X16 = gt.sample_points([(0.12, 52.20)], year=2024, depth=16)  # (N, 16)
 ```
 
-A location ending in `.icechunk` opens an Icechunk repository. Its UTM zone
-and hemisphere groups read as one `utmNN` zone on the northern CRS, with
+A location ending in `.icechunk` opens an Icechunk repository, such as the
+global v2 run at `zarr_store_url("v2")`. Each UTM zone, including
+v1.1's separate hemisphere groups, reads as one `utmNN` zone on the northern CRS, with
 negative northings south of the equator; NaN scales mark unembedded pixels,
 reported as `nodata`.
 
 Set `cache_dir` to persist Zarr metadata between runs. Byte-range reads
 of sharded embeddings are cached within the process. Icechunk stores,
-including the default, ignore it.
+such as `v2`, ignore it.
 
 ```python
-gt = GeoTesseraZarr(zarr_store_url("v2"), cache_dir="tessera-cache")
+gt = GeoTesseraZarr(zarr_store_url("v1.1"), cache_dir="tessera-cache")
 ```
 
 For direct access to one UTM zone, `gt.open_zone(lon=0.15)` returns an xarray
@@ -556,7 +557,8 @@ published in one or more formats:
 | `1.0`   | `vultr` (default)      | `v1/`                | `v1/`            | —                                                |
 | `1.1`   | `dclimate` (default)   | —                    | `v1.1-dclimate/` | `s3://tessera-embeddings/v1.1/dclimate.icechunk` |
 | `1.1`   | `cambridge`            | `v1.1-cam/`          | `v1.1/`          | —                                                |
-| `2.0`   | `2B-L~beta1` (default) | `v2-2B-L~beta1/`     | `v2-2B-L~beta1/` | —                                                |
+| `2.0`   | `dclimate` (default)   | —                    | —                | `s3://tessera-embeddings/v2/dclimate.icechunk`   |
+| `2.0`   | `2B-L~beta1`           | `v2-2B-L~beta1/`     | `v2-2B-L~beta1/` | —                                                |
 | `2.0`   | `2B-L~beta2`           | `v2-2B-L~beta2/`     | `v2-2B-L~beta2/` | —                                                |
 
 The default version is `v1.1`. Streamed reads (`GeoTesseraZarr()`,
@@ -567,7 +569,9 @@ NPY tiles of v1.1 exist only for `cambridge`, so `GeoTessera` and
 `download --format npy` fall back to it with a warning; pass
 `--dataset-variant cambridge` to select it explicitly. `coverage` and
 `info` read the Icechunk store's Parquet tile registry in place of an NPY
-manifest. The table is `DATASETS` in `geotessera/registry.py`.
+manifest. `v2` selects the global v2 run, `dclimate`, which covers 2019 to
+2025 and is read from Icechunk; its NPY tiles exist only for the betas, so
+NPY reads fall back to `2B-L~beta1` with a warning. The table is `DATASETS` in `geotessera/registry.py`.
 
 NPY tiles are deprecated and will be removed; use Zarr or Icechunk.
 List the datasets at any time with `geotessera info`, and select them on the
@@ -700,9 +704,13 @@ Remote Server (https://data.source.coop/tessera/tessera)
     ├── v2-2B-L~beta1/                         # v2 stores add matryoshka
     └── v2-2B-L~beta2/                         # prefix arrays (d4, d16)
 
-Icechunk (s3://tessera-embeddings/v1.1)
-├── dclimate.icechunk/                         # 1.1 / dclimate, one group per zone and hemisphere
-└── dclimate.registry/parts/                   # Parquet tile registry
+Icechunk (s3://tessera-embeddings)
+├── v1.1/
+│   ├── dclimate.icechunk/                     # 1.1 / dclimate, one group per zone and hemisphere
+│   └── dclimate.registry/parts/               # Parquet tile registry
+└── v2/
+    ├── dclimate.icechunk/                     # 2.0 / dclimate, one group per zone
+    └── dclimate.registry/master/              # Parquet tile registry
 ```
 
 ### Local Cache Structure

@@ -18,7 +18,7 @@ from geotessera.registry import (
         ("v1", None, "v1"),
         ("v1.1", None, "v1.1-dclimate"),
         ("v1.1", "cambridge", "v1.1"),
-        ("v2", None, "v2-2B-L~beta1"),
+        ("v2", "2B-L~beta1", "v2-2B-L~beta1"),
         ("v2-2B-L~beta1", None, "v2-2B-L~beta1"),
         ("v1", "custom", "v1-custom"),
         ("v1.1", "custom", "v1.1-custom"),
@@ -29,6 +29,12 @@ from geotessera.registry import (
 )
 def test_store_resolution(version, variant, path):
     assert zarr_store_url(version, variant) == f"{TESSERA_MIRROR_URL}/zarr/{path}"
+
+
+def test_v2_resolves_to_icechunk():
+    url = zarr_store_url("v2")
+    assert url == "s3://tessera-embeddings/v2/dclimate.icechunk"
+    assert dataset_for_location(url).name == "2.0-dclimate"
 
 
 def test_explicit_path_rejects_variant():

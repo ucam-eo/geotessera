@@ -1,3 +1,12 @@
+## Unreleased
+
+- Add the global v2 run as `v2` / `dclimate`, read from its Icechunk
+  repository on AWS Open Data. It covers 2019 to 2025 and supports `depth` 16,
+  32 and 64.
+- `v2` now selects `dclimate` in place of `2B-L~beta1`, whose embeddings do
+  not interoperate with it. Select the variant `2B-L~beta1` explicitly to
+  keep using the beta. NPY reads of `v2` still use the beta, with a warning.
+
 ## v0.11.1 (20-11-2026)
 
 - Add a global `--proxy URL` option, the `GEOTESSERA_PROXY` environment
